@@ -43,6 +43,26 @@ class TestDisplayFunctions:
                             random_points(6, dim, seed=6),
                             random_points(5, dim, seed=7))
 
+    @pytest.mark.parametrize("dim", [2, 3])
+    def test_displayABC_draws_both_panels(self, dim):
+        import matplotlib.pyplot as plt
+        A = random_points(5, dim, seed=11)
+        B = random_points(6, dim, seed=12)
+        C = random_points(5, dim, seed=13)
+        plotting.displayABC(A, B, C)
+        axes = plt.gcf().axes
+        # Before/after panels, each showing a moving set and the fixed scene.
+        assert len(axes) == 2
+        for ax, moving in zip(axes, (A, C)):
+            if dim == 3:
+                assert ax.name == '3d'
+                drawn = [np.column_stack(c._offsets3d) for c in ax.collections]
+            else:
+                drawn = [line.get_xydata() for line in ax.lines]
+            assert len(drawn) == 2
+            np.testing.assert_allclose(drawn[0], moving)
+            np.testing.assert_allclose(drawn[1], B)
+
 
 class TestDisplayPts:
 
