@@ -3,7 +3,6 @@
 
 import numpy as np
 import matplotlib.pyplot as plt
-from mpl_toolkits.mplot3d import Axes3D
 
 from ._config import read_sections
 
@@ -58,11 +57,9 @@ def displayABC(A,B,C):
         ax = plt.subplot(122)
         display2Dpointsets(C, B, ax)
     if dim==3:
-        plot1 = plt.subplot(1,2,1)
-        ax = Axes3D(fig, rect = plot1.get_position())
+        ax = fig.add_subplot(1, 2, 1, projection='3d')
         display3Dpointsets(A,B,ax)
-        plot2 = plt.subplot(1,2,2)
-        ax = Axes3D(fig, rect = plot2.get_position())
+        ax = fig.add_subplot(1, 2, 2, projection='3d')
         display3Dpointsets(C,B,ax)
     plt.show()
 

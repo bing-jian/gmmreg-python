@@ -18,145 +18,104 @@ References:
 
 #include "cvgmi_API.h"
 
+/* Number of columns of a point set; a 1-D array is a set of scalar points. */
+static npy_intp num_cols(PyArrayObject *array) {
+  return PyArray_NDIM(array) > 1 ? PyArray_DIM(array, 1) : 1;
+}
+
 static PyObject *py_squared_distance_matrix(PyObject *self, PyObject *args) {
-  int m, n, d;
-  double *dist;
-  PyObject *A, *B, *g;
-  PyArrayObject *arrayA, *arrayB, *arrayg;
-  PyArrayObject *array_dist;
+  npy_intp d;
   npy_intp out_dim[2];
+  PyObject *A, *B, *g;
+  PyArrayObject *arrayA = NULL, *arrayB = NULL, *arrayg = NULL;
+  PyArrayObject *array_dist = NULL;
 
   if (!PyArg_ParseTuple(args, "OOO", &A, &B, &g)) {
     return NULL;
   }
 
-  arrayA =
-      (PyArrayObject *)PyArray_ContiguousFromObject(A, NPY_DOUBLE, 1, 2);
-  arrayB =
-      (PyArrayObject *)PyArray_ContiguousFromObject(B, NPY_DOUBLE, 1, 2);
-  arrayg =
-      (PyArrayObject *)PyArray_ContiguousFromObject(g, NPY_DOUBLE, 1, 2);
+  /* PyArray_ContiguousFromObject() sets an exception on failure (e.g. wrong
+   * number of dimensions or non-numeric input). */
+  arrayA = (PyArrayObject *)PyArray_ContiguousFromObject(A, NPY_DOUBLE, 1, 2);
+  if (arrayA == NULL) goto done;
+  arrayB = (PyArrayObject *)PyArray_ContiguousFromObject(B, NPY_DOUBLE, 1, 2);
+  if (arrayB == NULL) goto done;
+  arrayg = (PyArrayObject *)PyArray_ContiguousFromObject(g, NPY_DOUBLE, 1, 2);
+  if (arrayg == NULL) goto done;
 
-  if (arrayA == NULL || arrayB == NULL || arrayg == NULL) {
-    /* PyArray_ContiguousFromObject() already set an exception (e.g. wrong
-     * number of dimensions or non-numeric input); propagate it instead of
-     * dereferencing a NULL PyArrayObject below. */
-    Py_XDECREF(arrayA);
-    Py_XDECREF(arrayB);
-    Py_XDECREF(arrayg);
-    return NULL;
-  }
-
-  if (PyArray_NDIM(arrayA) > 2 || PyArray_TYPE(arrayA) != NPY_DOUBLE) {
+  d = num_cols(arrayA);
+  if (num_cols(arrayB) != d) {
     PyErr_SetString(PyExc_ValueError,
-                    "array must be two-dimensional and of type float");
-    return NULL;
+                    "both point sets must have the same dimension");
+    goto done;
+  }
+  if (PyArray_SIZE(arrayg) != d * d) {
+    PyErr_SetString(PyExc_ValueError,
+                    "metric must be a d-by-d matrix, where d is the dimension "
+                    "of the point sets");
+    goto done;
   }
 
-  m = PyArray_DIM(arrayA, 0);
-  n = PyArray_DIM(arrayB, 0);
-  if (PyArray_NDIM(arrayA) > 1) {
-    d = PyArray_DIM(arrayA, 1);
-  } else {
-    d = 1;
-  }
-  dist = (double *)calloc(m * n, sizeof(double));
+  out_dim[0] = PyArray_DIM(arrayA, 0);
+  out_dim[1] = PyArray_DIM(arrayB, 0);
+  /* squared_distance_matrix() accumulates into its output, so it must start
+   * zeroed. */
+  array_dist = (PyArrayObject *)PyArray_ZEROS(2, out_dim, NPY_DOUBLE, 0);
+  if (array_dist == NULL) goto done;
   squared_distance_matrix((double *)PyArray_DATA(arrayA),
                           (double *)PyArray_DATA(arrayB),
-                          (double *)PyArray_DATA(arrayg), m, n, d, dist);
-  out_dim[0] = m;
-  out_dim[1] = n;
+                          (double *)PyArray_DATA(arrayg), (int)out_dim[0],
+                          (int)out_dim[1], (int)d,
+                          (double *)PyArray_DATA(array_dist));
 
-  /*
-   * PyArray_FromDimsAndData() is obsolete in NumPy 1.0 or later.
-   * Use PyArray_SimpleNewFromData() instead but please be aware of the
-   * potential memory leak if not used properly.
-   * https://stackoverflow.com/questions/27912483/memory-leak-in-python-extension-when-array-is-created-with-pyarray-simplenewfrom
-   * https://stackoverflow.com/questions/52731884/pyarray-simplenewfromdata
-  */
-  array_dist = (PyArrayObject*) PyArray_SimpleNewFromData(2, out_dim, NPY_DOUBLE, dist);
-  if (array_dist == NULL) {
-    printf("creating %ldx%ld array failed\n", out_dim[0], out_dim[1]);
-    return NULL;
-  }
-  PyArray_ENABLEFLAGS(array_dist, NPY_ARRAY_OWNDATA);
-
-  Py_DECREF(arrayA);
-  Py_DECREF(arrayB);
-  Py_DECREF(arrayg);
-  return PyArray_Return(array_dist);
+done:
+  Py_XDECREF(arrayA);
+  Py_XDECREF(arrayB);
+  Py_XDECREF(arrayg);
+  return (PyObject *)array_dist;
 }
 
 static PyObject *py_gauss_transform(PyObject *self, PyObject *args) {
-  int m, n, dim;
-  double scale, result;
-  double *grad;
+  npy_intp dim;
+  double scale, value;
   PyObject *A, *B;
-  PyArrayObject *arrayA, *arrayB;
+  PyArrayObject *arrayA = NULL, *arrayB = NULL;
   PyArrayObject *arrayGrad;
-  PyObject *list;
+  PyObject *result = NULL;
 
   if (!PyArg_ParseTuple(args, "OOd", &A, &B, &scale)) {
     return NULL;
   }
 
-  arrayA =
-      (PyArrayObject *)PyArray_ContiguousFromObject(A, NPY_DOUBLE, 1, 2);
-  arrayB =
-      (PyArrayObject *)PyArray_ContiguousFromObject(B, NPY_DOUBLE, 1, 2);
+  /* PyArray_ContiguousFromObject() sets an exception on failure. */
+  arrayA = (PyArrayObject *)PyArray_ContiguousFromObject(A, NPY_DOUBLE, 1, 2);
+  if (arrayA == NULL) goto done;
+  arrayB = (PyArrayObject *)PyArray_ContiguousFromObject(B, NPY_DOUBLE, 1, 2);
+  if (arrayB == NULL) goto done;
 
-  if (arrayA == NULL || arrayB == NULL) {
-    /* PyArray_ContiguousFromObject() already set an exception; propagate it
-     * instead of dereferencing a NULL PyArrayObject below. */
-    Py_XDECREF(arrayA);
-    Py_XDECREF(arrayB);
-    return NULL;
-  }
-
-  if (PyArray_NDIM(arrayA) > 2 || PyArray_TYPE(arrayA) != NPY_DOUBLE) {
+  dim = num_cols(arrayA);
+  if (num_cols(arrayB) != dim) {
     PyErr_SetString(PyExc_ValueError,
-                    "array must be two-dimensional and of type float");
-    return NULL;
+                    "both point sets must have the same dimension");
+    goto done;
   }
 
-  m = PyArray_DIM(arrayA, 0);
-  n = PyArray_DIM(arrayB, 0);
-  if (PyArray_NDIM(arrayA) > 1) {
-    dim = PyArray_DIM(arrayA, 1);
-  } else {
-    dim = 1;
-  }
-  grad = (double *)malloc(m * dim * sizeof(double));
-  result = GaussTransform((double *)PyArray_DATA(arrayA),
-                          (double *)PyArray_DATA(arrayB), m,
-                          n, dim, scale, grad);
+  /* The gradient has the same shape as A, including when A is 1-D. */
+  arrayGrad = (PyArrayObject *)PyArray_ZEROS(
+      PyArray_NDIM(arrayA), PyArray_DIMS(arrayA), NPY_DOUBLE, 0);
+  if (arrayGrad == NULL) goto done;
+  value = GaussTransform((double *)PyArray_DATA(arrayA),
+                         (double *)PyArray_DATA(arrayB),
+                         (int)PyArray_DIM(arrayA, 0),
+                         (int)PyArray_DIM(arrayB, 0), (int)dim, scale,
+                         (double *)PyArray_DATA(arrayGrad));
+  /* "N" hands our reference to arrayGrad over to the list. */
+  result = Py_BuildValue("[dN]", value, arrayGrad);
 
-  /* https://stackoverflow.com/questions/52731884/pyarray-simplenewfromdata */
-  arrayGrad =
-      (PyArrayObject*) PyArray_SimpleNewFromData(2, PyArray_DIMS(arrayA), NPY_DOUBLE, grad);
-  if (arrayGrad == NULL) {
-    printf("creating %ldx%ld array failed\n", PyArray_DIM(arrayA, 0),
-           PyArray_DIM(arrayA, 1));
-    return NULL;
-  }
-  PyArray_ENABLEFLAGS(arrayGrad, NPY_ARRAY_OWNDATA);
-
-  Py_DECREF(arrayA);
-  Py_DECREF(arrayB);
-  list = PyList_New(0);
-  if (PyList_Append(list, PyFloat_FromDouble(result)) != 0) {
-    // set exception context, raise (return 0)
-    return 0;
-  }
-  if (PyList_Append(list, PyArray_Return(arrayGrad)) != 0) {
-    // set exception context, raise (return 0)
-    return 0;
-  }
-  /* Important: arrayGrad need to be DECREFed as PyList_Append does INCREF
-   * https://stackoverflow.com/questions/3512414/does-this-pylist-appendlist-py-buildvalue-leak
-   * */
-  Py_DECREF(arrayGrad);
-  return list;
+done:
+  Py_XDECREF(arrayA);
+  Py_XDECREF(arrayB);
+  return result;
 }
 
 /*

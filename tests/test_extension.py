@@ -6,6 +6,9 @@ independent of the higher-level registration code in gmmreg/_core.py.
 The extension must be built first:
     cd src && python setup.py build_ext --inplace
 """
+import sys
+import tracemalloc
+
 import numpy as np
 import pytest
 
@@ -106,6 +109,43 @@ class TestGaussTransform:
         assert f == pytest.approx(f_ref, rel=1e-10)
         np.testing.assert_allclose(grad, grad_ref, rtol=1e-10)
 
+    @pytest.mark.parametrize("dim_a,dim_b", [(3, 2), (2, 3), (2, 1)])
+    def test_mismatched_dimensions_raise_valueerror(self, dim_a, dim_b):
+        with pytest.raises(ValueError, match="same dimension"):
+            extension.gauss_transform(np.ones((4, dim_a)), np.ones((4, dim_b)), 1.0)
+
+    def test_1d_input_is_treated_as_scalar_points(self):
+        A = random_points(4, 1, seed=20)
+        B = random_points(5, 1, seed=21)
+        f, grad = extension.gauss_transform(A.ravel(), B.ravel(), 1.0)
+        f_ref, grad_ref = ref_gauss_transform(A, B, 1.0)
+        assert f == pytest.approx(f_ref, rel=1e-10)
+        assert grad.shape == (4,)
+        np.testing.assert_allclose(grad, grad_ref.ravel(), rtol=1e-10)
+
+    def test_repeated_calls_do_not_leak(self):
+        A = random_points(3, 2, seed=22)
+        calls = 10000
+        tracemalloc.start()
+        try:
+            extension.gauss_transform(A, A, 1.0)
+            before, _ = tracemalloc.get_traced_memory()
+            for _ in range(calls):
+                extension.gauss_transform(A, A, 1.0)
+            after, _ = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        # Leaking even one float per call would cost at least 16 bytes each.
+        assert after - before < calls
+
+    def test_rejected_input_does_not_leak_references(self):
+        A, B = np.ones((4, 3)), np.ones((4, 2))
+        before = sys.getrefcount(A), sys.getrefcount(B)
+        for _ in range(10):
+            with pytest.raises(ValueError):
+                extension.gauss_transform(A, B, 1.0)
+        assert (sys.getrefcount(A), sys.getrefcount(B)) == before
+
 
 class TestSquaredDistanceMatrix:
 
@@ -142,3 +182,12 @@ class TestSquaredDistanceMatrix:
         g = np.eye(dim)
         dist = extension.squared_distance_matrix(X, Y, g)
         np.testing.assert_allclose(dist, ref_squared_distance_matrix(X, Y, g), rtol=1e-10)
+
+    def test_mismatched_dimensions_raise_valueerror(self):
+        with pytest.raises(ValueError, match="same dimension"):
+            extension.squared_distance_matrix(np.ones((4, 3)), np.ones((4, 2)), np.eye(3))
+
+    def test_wrong_metric_size_raises_valueerror(self):
+        X = np.ones((4, 3))
+        with pytest.raises(ValueError, match="metric"):
+            extension.squared_distance_matrix(X, X, np.eye(2))
